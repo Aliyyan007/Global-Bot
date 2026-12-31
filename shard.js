@@ -74,7 +74,7 @@ const resolveEmojisEval = async (c) => {
     }, 1000)
 }
 manager.on('shardCreate', shard => {
-    shard.on('death', () => scheduleShardRespawn(shard))
+    shard.on('death', () => setImmediate(() => scheduleShardRespawn(shard)))
     shard.on("ready", async () => {
         console.log(`Shard #${shard.id} started`)
         shardRestartAttempts.delete(shard.id)
