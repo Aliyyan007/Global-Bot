@@ -60,6 +60,7 @@ module.exports = {
     group: `shop-group`,
     cooldowns: new Collection(),
     run: async (client, interaction, args) => {
+        await interaction.deferReply({ flags: ["Ephemeral"] })
         let priceType
         let price
         let ignorePermissions = false
@@ -159,7 +160,6 @@ module.exports = {
                 }
             }    
         }
-        await interaction.deferReply({ flags: ["Ephemeral"] })
         await profile.addItem(shopItem.itemID, amount)
         if (shopItem.shop.monthlyShopping) {
             if (!profile.monthlyLimits || profile.monthlyLimits[shopItem.itemID] === undefined) {
