@@ -28,6 +28,8 @@ class RedisCluster {
             return false
         }
         
+        const connectionState = { disabled: false }
+
         try {
             const redis1Url = process.env.REDIS_URL_1 || process.env.REDIS_URL
             const redis2Url = process.env.REDIS_URL_2 || process.env.REDIS_URL
@@ -43,6 +45,10 @@ class RedisCluster {
             const isUpstash = redis1Url && redis1Url.includes('upstash.io')
             
             const redisConfig = {
+                retryStrategy: times => {
+                    if (connectionState.disabled) return null
+                    return Math.min(times * 50, 2000)
+                },
                 maxRetriesPerRequest: 3,
                 retryDelayOnFailover: 100,
                 enableReadyCheck: true,
@@ -71,17 +77,34 @@ class RedisCluster {
             this.redis3 = new Redis(redis3Url, redisConfig)
             this.setupEventHandlers(this.redis3, 'Redis3 [Guild]', 'redis3')
 
-            // Connect all instances
-            await Promise.all([
-                this.redis1.connect(),
-                this.redis2.connect(),
-                this.redis3.connect()
-            ])
+            // Connect all instances. If any instance is unavailable, forcefully
+            // close every client: ioredis otherwise keeps reconnecting in the
+            // background even though the cache was disabled.
+            const clients = [this.redis1, this.redis2, this.redis3]
+            const results = await Promise.allSettled(clients.map(client => client.connect()))
+            const failures = results.filter(result => result.status === 'rejected')
+            if (failures.length > 0) {
+                for (const failure of failures) {
+                    console.error('[Redis Cluster] Connection failed:', failure.reason?.message || failure.reason)
+                }
+                connectionState.disabled = true
+                for (const client of clients) client.disconnect()
+                this.isConnected.redis1 = false
+                this.isConnected.redis2 = false
+                this.isConnected.redis3 = false
+                console.log('[Redis Cluster] Cache disabled; using MongoDB only')
+                return false
+            }
 
             console.log('[Redis Cluster] All instances connected successfully')
             return true
         } catch (error) {
             console.error('[Redis Cluster] Failed to connect:', error.message)
+            connectionState.disabled = true
+            for (const client of [this.redis1, this.redis2, this.redis3]) client?.disconnect()
+            this.isConnected.redis1 = false
+            this.isConnected.redis2 = false
+            this.isConnected.redis3 = false
             return false
         }
     }
