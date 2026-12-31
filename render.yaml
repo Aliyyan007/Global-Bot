@@ -16,8 +16,11 @@ services:
     # still installing @napi-rs/canvas's PREBUILT linux binary — which
     # ships as an optional dep, so --omit=optional would break it.
     # discord.js falls back to pure JS for the accelerators.
-    buildCommand: npm ci --ignore-scripts && node scripts/downloadFonts.js || true
+    buildCommand: npm ci --ignore-scripts && (node scripts/downloadFonts.js || true)
     startCommand: node shard.js
+    # Run exactly one copy of this service. Multiple live instances sharing the
+    # same Discord token race to acknowledge the same interactions and can make
+    # commands/buttons appear silently broken.
     # Persistent disk keeps voice_data.json (auto-voice configs) across
     # deploys/restarts. Requires a paid plan — remove this block on free tier.
     disk:
@@ -65,7 +68,7 @@ services:
 #
 # Background workers require a paid plan. On the free tier you can instead
 # create a **Web Service** manually pointing at this repo:
-#   Build command: npm ci --ignore-scripts && node scripts/downloadFonts.js || true
+#   Build command: npm ci --ignore-scripts && (node scripts/downloadFonts.js || true)
 #   Start command: node shard.js
 # The bot detects Render's injected PORT and serves a health endpoint on it,
 # so the deploy passes the port scan.

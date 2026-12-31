@@ -9,7 +9,6 @@ const { sendWebhook } = require('./httpClient')
 const IGNORED_ERROR_PATTERNS = [
     'Missing Permissions',
     'Missing Access',
-    'Unknown interaction',
     'Regular expression is invalid',
     'Unknown Channel',
     'Unknown Message',

@@ -174,11 +174,18 @@ async function initializeShard(client) {
         console.log('\n[Bot] 🚀 Bot fully initialized. Starting command registration...\n')
         
         try {
-            // Register global commands
-            await client.application.commands.set(arrayOfSlashCommands)
-            console.log(`Successfully registered ${arrayOfSlashCommands.length} global slash commands with Discord.`)
-            
-            // Register guild-specific commands to all guilds
+            // Global commands are application-wide and must be registered once.
+            const ownsGlobalRegistration = !client.shard || client.shard.ids.includes(0)
+            if (ownsGlobalRegistration) {
+                const syncResult = await guildCommandManager.syncGlobalCommands(arrayOfSlashCommands)
+                if (syncResult.success) console.log(`Successfully synchronized ${arrayOfSlashCommands.length} global slash commands with Discord.`)
+                else console.error('[Bot] Global command synchronization incomplete:', syncResult.reason || syncResult.errors || syncResult.error)
+            } else {
+                console.log(`[Bot] Skipping global command registration on shard ${client.shard.ids[0]} (shard 0 owns it).`)
+            }
+
+            // Guild commands are scoped to each shard's own guild cache. Every shard
+            // must sync its partition; guilds are not duplicated across shards.
             if (guildOnlyCommands.length > 0) {
                 console.log(`Found ${guildOnlyCommands.length} guild-only commands. Starting intelligent registration...`)
                 await guildCommandManager.registerAllGuilds(guildOnlyCommands)

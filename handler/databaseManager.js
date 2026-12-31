@@ -16,6 +16,14 @@ class DatabaseManager {
                 serverSelectionTimeoutMS: 5000,
                 socketTimeoutMS: 45000,
             })
+
+            const connection = mongoose.connection
+            if (!connection._lifecycleListenersAttached) {
+                connection._lifecycleListenersAttached = true
+                connection.on('disconnected', () => console.error('[Primary DB] Disconnected; queries may wait while MongoDB reconnects'))
+                connection.on('reconnected', () => console.log('[Primary DB] Reconnected'))
+                connection.on('error', error => console.error('[Primary DB] Runtime error:', error.message))
+            }
             
             if (this.primaryConnection?.connections?.[0]) {
                 const conn = this.primaryConnection.connections[0]

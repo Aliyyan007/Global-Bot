@@ -11,6 +11,7 @@ const CompactStickyUserSelectRegexp = /^c\{sus\}/
 const node_emoji = require("node-emoji")
 const { RewardType } = require("../enums")
 const { handleError } = require("../handler/errorHandler")
+const { installInteractionLifecycleGuard } = require("../handler/interactionLifecycle")
 
 // Auto Voice Integration
 const autoVoice = require('../modules/auto-voice')
@@ -22,10 +23,8 @@ const { getCryptoPrice } = require("../handler/cryptoPrice")
 // Error boundary: any unhandled failure inside the interaction pipeline
 // is reported and the user is notified instead of hanging on "thinking..."
 client.on(Events.InteractionCreate, async (interaction) => {
+    installInteractionLifecycleGuard(interaction)
     try {
-        if (interaction.customId?.includes('dropdown-roles')) {
-            console.log(`[DBG] ${interaction.customId} | listeners=${client.listenerCount(Events.InteractionCreate)} replied=${interaction.replied} deferred=${interaction.deferred}`)
-        }
         await handleInteraction(interaction)
     } catch (error) {
         console.error(`[Interaction] FAILED type=${interaction.type} customId=${interaction.customId || interaction.commandName || '?'} replied=${interaction.replied} deferred=${interaction.deferred}`)
@@ -225,9 +224,10 @@ async function handleInteraction(interaction) {
 		}
 	}
 	
-	await client.functions.fetchSettings(client, interaction.guildId)
+	if (interaction.inGuild()) await client.functions.fetchSettings(client, interaction.guildId)
 	// Autocomplete Handling
     if (interaction.type === InteractionType.ApplicationCommandAutocomplete) {
+		if (!interaction.inGuild()) return interaction.respond([]).catch(() => null)
 		// "user" option on take/set/reset-limits: first suggestion is the
 		// "All Users" pseudo-entry (value 'all'), followed by real members.
 		const respondUserTargets = async () => {
@@ -1402,6 +1402,10 @@ async function handleInteraction(interaction) {
     // Context Menu Handling
 	if (interaction.isContextMenuCommand()) {
 		const command = client.slashCommands.get(interaction.commandName)
+		if (!command) {
+			console.warn(`[Interaction] Unknown context command ${interaction.commandName} guild=${interaction.guildId || 'dm'} user=${interaction.user?.id || '?'}`)
+			return interaction.reply({ content: `${client.config.emojis.NO} This command is unavailable. Please wait a moment and try again.`, flags: ["Ephemeral"] }).catch(() => null)
+		}
         if (interaction.inGuild()) {
 			const cooldown = client.cooldowns({ guildId: interaction.guildId, commandName: interaction.commandName })
             if (cooldown && cooldown[0] && ((cooldown[1].length && !interaction.member.roles.cache.hasAny(...cooldown[1])) || !cooldown[1].length)) {
@@ -1410,12 +1414,15 @@ async function handleInteraction(interaction) {
                 command.cooldowns.set(`${interaction.guildId}_${interaction.user.id}`, Date.now() + cooldown[0])
             }
         }
-		if (command) return runCommand(command, client, interaction)
+		return runCommand(command, client, interaction)
 	}
 	// Slash Command Handling
 	if (interaction.isChatInputCommand()) {
 		const command = client.slashCommands.get(interaction.commandName)
-		if (!command) return
+		if (!command) {
+			console.warn(`[Interaction] Unknown slash command /${interaction.commandName} guild=${interaction.guildId || 'dm'} user=${interaction.user?.id || '?'}`)
+			return interaction.reply({ content: `${client.config.emojis.NO} This command is unavailable. Please wait a moment and try again.`, flags: ["Ephemeral"] }).catch(() => null)
+		}
         if (interaction.inGuild() && interaction.commandName !== "open") {
             const cooldown = client.cooldowns({ guildId: interaction.guildId, commandName: interaction.commandName })
             if (cooldown && cooldown[0] && ((cooldown[1].length && !interaction.member.roles.cache.hasAny(...cooldown[1])) || !cooldown[1].length)) {
@@ -1456,22 +1463,27 @@ async function handleInteraction(interaction) {
 			}
 		}
 		await runCommand(command, client, interaction, args)
-        return await client.commandsUsesSchema.updateOne({ commandName: command.name }, { $inc: {
+        client.commandsUsesSchema.updateOne({ commandName: command.name }, { $inc: {
             "hourly.uses": 1,
             "daily.uses": 1,
             "weekly.uses": 1,
             "monthly.uses": 1,
             "alltime.uses": 1,
-        }}, { upsert: true, setDefaultsOnInsert: true })
+        }}, { upsert: true, setDefaultsOnInsert: true }).catch(error => console.error(`[Interaction] Failed to record command usage for ${command.name}:`, error.message))
+        return
 	}
 	// "CLOSE" Button
 	if (interaction.customId?.includes("close")) {
-		if (interaction.user.id !== UserRegexp.exec(interaction.customId)?.[1]) return interaction.deferUpdate().catch(e => null) 
-		else return interaction.message.delete().catch(e => {
+		if (interaction.user.id !== UserRegexp.exec(interaction.customId)?.[1]) return interaction.deferUpdate().catch(e => null)
+		try {
+			await interaction.deferUpdate()
+			return await interaction.message.delete()
+		} catch (e) {
 			if (e.message === "Unknown Message") {
-				return interaction.reply({ content: `${client.config.emojis.NO}${client.language({ textId: "Close does not work with ephemeral message", guildId: interaction.guildId, locale: interaction.locale })}`, flags: ["Ephemeral"] })
+				return interaction.reply({ content: `${client.config.emojis.NO}${client.language({ textId: "Close does not work with ephemeral message", guildId: interaction.guildId, locale: interaction.locale })}`, flags: ["Ephemeral"] }).catch(() => null)
 			}
-		})
+			throw e
+		}
 	}
 	// Modal Handling
 	if (interaction.type === InteractionType.ModalSubmit) {
@@ -1665,5 +1677,10 @@ async function handleInteraction(interaction) {
 			}).join(` `)}` : `${client.language({ textId: "None", guildId: interaction.guildId })}`}`)
 		}
 		await command.run(client, interaction, args)
+		if (!interaction.replied && !interaction.deferred && interaction.isRepliable?.()) {
+			const label = interaction.commandName || interaction.customId || `type-${interaction.type}`
+			console.warn(`[Interaction] ${label} completed without an acknowledgement; sending fallback error response`)
+			await interaction.reply({ content: `${client.config.emojis.NO} The interaction did not produce a response. Please try again.`, flags: ["Ephemeral"] }).catch(() => null)
+		}
 	}
 }
