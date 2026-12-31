@@ -45,10 +45,18 @@ class RedisCache {
                 this.isConnected = false
             })
 
-            await this.client.connect()
-            return true
+            try {
+                await this.client.connect()
+                return true
+            } catch (connectError) {
+                // ioredis keeps reconnecting after a rejected initial connect;
+                // disable it explicitly when cache initialization fails.
+                this.client.disconnect()
+                throw connectError
+            }
         } catch (error) {
             console.error('[Redis] Failed to connect:', error.message)
+            this.client?.disconnect()
             this.isConnected = false
             return false
         }
@@ -183,7 +191,12 @@ class RedisCache {
     // Graceful shutdown
     async disconnect() {
         if (this.client) {
-            await this.client.quit()
+            try {
+                if (this.client.status === 'ready') await this.client.quit()
+                else this.client.disconnect()
+            } catch {
+                this.client.disconnect()
+            }
             this.isConnected = false
             console.log('[Redis] Disconnected')
         }

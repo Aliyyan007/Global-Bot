@@ -28,6 +28,8 @@ class RedisCluster {
             return false
         }
         
+        const connectionState = { disabled: false }
+
         try {
             const redis1Url = process.env.REDIS_URL_1 || process.env.REDIS_URL
             const redis2Url = process.env.REDIS_URL_2 || process.env.REDIS_URL
@@ -43,6 +45,10 @@ class RedisCluster {
             const isUpstash = redis1Url && redis1Url.includes('upstash.io')
             
             const redisConfig = {
+                retryStrategy: times => {
+                    if (connectionState.disabled) return null
+                    return Math.min(times * 50, 2000)
+                },
                 maxRetriesPerRequest: 3,
                 retryDelayOnFailover: 100,
                 enableReadyCheck: true,
@@ -71,17 +77,42 @@ class RedisCluster {
             this.redis3 = new Redis(redis3Url, redisConfig)
             this.setupEventHandlers(this.redis3, 'Redis3 [Guild]', 'redis3')
 
-            // Connect all instances
-            await Promise.all([
-                this.redis1.connect(),
-                this.redis2.connect(),
-                this.redis3.connect()
-            ])
+            // Connect all instances. If any instance is unavailable, forcefully
+            // close every client: ioredis otherwise keeps reconnecting in the
+            // background even though the cache was disabled.
+            const clients = [this.redis1, this.redis2, this.redis3]
+            const connectResultsPromise = Promise.allSettled(clients.map(client => client.connect()))
+            let initializationTimeout
+            const timeoutPromise = new Promise(resolve => {
+                initializationTimeout = setTimeout(() => resolve('timeout'), 12000)
+            })
+            const results = await Promise.race([connectResultsPromise, timeoutPromise])
+            clearTimeout(initializationTimeout)
+            const failures = results === 'timeout'
+                ? [{ reason: new Error('Redis initialization timed out') }]
+                : results.filter(result => result.status === 'rejected')
+            if (failures.length > 0) {
+                for (const failure of failures) {
+                    console.error('[Redis Cluster] Connection failed:', failure.reason?.message || failure.reason)
+                }
+                connectionState.disabled = true
+                for (const client of clients) client.disconnect()
+                this.isConnected.redis1 = false
+                this.isConnected.redis2 = false
+                this.isConnected.redis3 = false
+                console.log('[Redis Cluster] Cache disabled; using MongoDB only')
+                return false
+            }
 
             console.log('[Redis Cluster] All instances connected successfully')
             return true
         } catch (error) {
             console.error('[Redis Cluster] Failed to connect:', error.message)
+            connectionState.disabled = true
+            for (const client of [this.redis1, this.redis2, this.redis3]) client?.disconnect()
+            this.isConnected.redis1 = false
+            this.isConnected.redis2 = false
+            this.isConnected.redis3 = false
             return false
         }
     }
@@ -549,22 +580,24 @@ class RedisCluster {
 
     // Graceful shutdown
     async disconnect() {
-        const promises = []
-        
-        if (this.redis1) {
-            promises.push(this.redis1.quit())
-            this.isConnected.redis1 = false
+        const disconnectClient = async client => {
+            if (!client) return
+            try {
+                if (client.status === 'ready') await client.quit()
+                else client.disconnect()
+            } catch {
+                client.disconnect()
+            }
         }
-        if (this.redis2) {
-            promises.push(this.redis2.quit())
-            this.isConnected.redis2 = false
-        }
-        if (this.redis3) {
-            promises.push(this.redis3.quit())
-            this.isConnected.redis3 = false
-        }
-        
-        await Promise.all(promises)
+
+        await Promise.all([
+            disconnectClient(this.redis1),
+            disconnectClient(this.redis2),
+            disconnectClient(this.redis3)
+        ])
+        this.isConnected.redis1 = false
+        this.isConnected.redis2 = false
+        this.isConnected.redis3 = false
         console.log('[Redis Cluster] All instances disconnected')
     }
 }
