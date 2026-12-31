@@ -81,8 +81,16 @@ class RedisCluster {
             // close every client: ioredis otherwise keeps reconnecting in the
             // background even though the cache was disabled.
             const clients = [this.redis1, this.redis2, this.redis3]
-            const results = await Promise.allSettled(clients.map(client => client.connect()))
-            const failures = results.filter(result => result.status === 'rejected')
+            const connectResultsPromise = Promise.allSettled(clients.map(client => client.connect()))
+            let initializationTimeout
+            const timeoutPromise = new Promise(resolve => {
+                initializationTimeout = setTimeout(() => resolve('timeout'), 12000)
+            })
+            const results = await Promise.race([connectResultsPromise, timeoutPromise])
+            clearTimeout(initializationTimeout)
+            const failures = results === 'timeout'
+                ? [{ reason: new Error('Redis initialization timed out') }]
+                : results.filter(result => result.status === 'rejected')
             if (failures.length > 0) {
                 for (const failure of failures) {
                     console.error('[Redis Cluster] Connection failed:', failure.reason?.message || failure.reason)
