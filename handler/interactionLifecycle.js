@@ -44,8 +44,10 @@ function getInteractionLabel(interaction) {
  * Discord permanently expires the initial interaction callback after three seconds.
  * Several handlers perform database or shard work before their first reply; when that
  * work crosses the deadline every later response is rejected as "Unknown interaction".
- * The guard acknowledges slow interactions ephemerally before the deadline and adapts
- * later reply/update calls to the acknowledgement that was actually sent.
+ * The guard watches that deadline and adapts reply/update calls to the
+ * acknowledgement type the handler actually chose. It does not choose an
+ * acknowledgement for repliable interactions because reply, update, and modal
+ * callbacks have incompatible semantics.
  */
 function installInteractionLifecycleGuard(interaction) {
     if (interaction._lifecycleGuard) return interaction._lifecycleGuard
@@ -53,7 +55,6 @@ function installInteractionLifecycleGuard(interaction) {
 
     const state = {
         ackType: null,
-        fallbackAck: false,
         acknowledgedAt: null,
         timer: null
     }
@@ -191,16 +192,9 @@ function installInteractionLifecycleGuard(interaction) {
             }
 
             if (!interaction.isRepliable?.()) return
-            state.fallbackAck = true
-            if (interaction.isMessageComponent?.()) {
-                console.warn(`[Interaction] ACK deadline reached for ${label}; deferring component update guild=${interaction.guildId || 'dm'} user=${interaction.user?.id || '?'} type=${interaction.type}`)
-                await interaction.deferUpdate()
-            } else {
-                console.warn(`[Interaction] ACK deadline reached for ${label}; using ephemeral fallback acknowledgement guild=${interaction.guildId || 'dm'} user=${interaction.user?.id || '?'} type=${interaction.type}`)
-                await interaction.deferReply({ flags: MessageFlags.Ephemeral })
-            }
+            console.error(`[Interaction] No initial response started within ${ACK_DEADLINE_MS}ms for ${label}; Discord may expire it before the handler responds guild=${interaction.guildId || 'dm'} user=${interaction.user?.id || '?'} type=${interaction.type}`)
         } catch (error) {
-            console.error(`[Interaction] Fallback acknowledgement failed for ${label}: code=${error?.code || '?'} message=${error?.message || error}`)
+            console.error(`[Interaction] Deadline watchdog failed for ${label}: code=${error?.code || '?'} message=${error?.message || error}`)
         }
     }, ACK_DEADLINE_MS)
 
