@@ -580,22 +580,24 @@ class RedisCluster {
 
     // Graceful shutdown
     async disconnect() {
-        const promises = []
-        
-        if (this.redis1) {
-            promises.push(this.redis1.quit())
-            this.isConnected.redis1 = false
+        const disconnectClient = async client => {
+            if (!client) return
+            try {
+                if (client.status === 'ready') await client.quit()
+                else client.disconnect()
+            } catch {
+                client.disconnect()
+            }
         }
-        if (this.redis2) {
-            promises.push(this.redis2.quit())
-            this.isConnected.redis2 = false
-        }
-        if (this.redis3) {
-            promises.push(this.redis3.quit())
-            this.isConnected.redis3 = false
-        }
-        
-        await Promise.all(promises)
+
+        await Promise.all([
+            disconnectClient(this.redis1),
+            disconnectClient(this.redis2),
+            disconnectClient(this.redis3)
+        ])
+        this.isConnected.redis1 = false
+        this.isConnected.redis2 = false
+        this.isConnected.redis3 = false
         console.log('[Redis Cluster] All instances disconnected')
     }
 }

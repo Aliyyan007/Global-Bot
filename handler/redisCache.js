@@ -191,7 +191,12 @@ class RedisCache {
     // Graceful shutdown
     async disconnect() {
         if (this.client) {
-            await this.client.quit()
+            try {
+                if (this.client.status === 'ready') await this.client.quit()
+                else this.client.disconnect()
+            } catch {
+                this.client.disconnect()
+            }
             this.isConnected = false
             console.log('[Redis] Disconnected')
         }
