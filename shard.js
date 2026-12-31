@@ -24,8 +24,26 @@ if (shardCountOverride !== null && (!Number.isInteger(shardCountOverride) || sha
 const manager = new ShardingManager('./index.js', {
     token: process.env.discordToken,
     mode: "worker",
+    respawn: false,
     ...(shardCountOverride ? { totalShards: shardCountOverride } : {})
 })
+
+const shardRestartAttempts = new Map()
+
+function scheduleShardRespawn(shard) {
+    if (shard.process || shard.worker) return
+    const attempt = (shardRestartAttempts.get(shard.id) || 0) + 1
+    shardRestartAttempts.set(shard.id, attempt)
+    const delayMs = Math.min(5000 * (2 ** (attempt - 1)), 60000)
+    console.error(`[ShardManager] Shard #${shard.id} exited; respawning in ${Math.ceil(delayMs / 1000)}s (restart ${attempt})`)
+    setTimeout(() => {
+        if (shard.process || shard.worker) return
+        shard.spawn(-1).catch(error => {
+            console.error(`[ShardManager] Failed to respawn shard #${shard.id}:`, error)
+            scheduleShardRespawn(shard)
+        })
+    }, delayMs)
+}
 
 const shardsReady = []
 // Resolves displayEmoji/displayCurrencyEmoji on a shard once its cache is ready.
@@ -56,8 +74,10 @@ const resolveEmojisEval = async (c) => {
     }, 1000)
 }
 manager.on('shardCreate', shard => {
+    shard.on('death', () => scheduleShardRespawn(shard))
     shard.on("ready", async () => {
         console.log(`Shard #${shard.id} started`)
+        shardRestartAttempts.delete(shard.id)
         if (!shardsReady.includes(shard.id)) shardsReady.push(shard.id)
         // Resolve emojis on the shard that just came up (covers respawns)
         manager.broadcastEval(resolveEmojisEval, { shard: shard.id })
