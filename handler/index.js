@@ -174,14 +174,20 @@ async function initializeShard(client) {
         console.log('\n[Bot] 🚀 Bot fully initialized. Starting command registration...\n')
         
         try {
-            // Register global commands
-            await client.application.commands.set(arrayOfSlashCommands)
-            console.log(`Successfully registered ${arrayOfSlashCommands.length} global slash commands with Discord.`)
-            
-            // Register guild-specific commands to all guilds
-            if (guildOnlyCommands.length > 0) {
-                console.log(`Found ${guildOnlyCommands.length} guild-only commands. Starting intelligent registration...`)
-                await guildCommandManager.registerAllGuilds(guildOnlyCommands)
+            // Application commands are registered once per application, not once per shard.
+            // Duplicate writes/fetches from every shard add avoidable REST pressure and race each other.
+            const ownsCommandRegistration = !client.shard || client.shard.ids.includes(0)
+            if (ownsCommandRegistration) {
+                const syncResult = await guildCommandManager.syncGlobalCommands(arrayOfSlashCommands)
+                if (syncResult.success) console.log(`Successfully synchronized ${arrayOfSlashCommands.length} global slash commands with Discord.`)
+                else console.error('[Bot] Global command synchronization incomplete:', syncResult.reason || syncResult.errors || syncResult.error)
+
+                if (guildOnlyCommands.length > 0) {
+                    console.log(`Found ${guildOnlyCommands.length} guild-only commands. Starting intelligent registration...`)
+                    await guildCommandManager.registerAllGuilds(guildOnlyCommands)
+                }
+            } else {
+                console.log(`[Bot] Skipping command registration on shard ${client.shard.ids[0]} (shard 0 owns it).`)
             }
         } catch (error) {
             console.error('Failed to register slash commands:', error)

@@ -92,13 +92,42 @@ manager.spawn({ timeout: -1 }).then(shards => {
 // failed and restarted in a loop. Render injects PORT automatically;
 // when unset (local runs, background-worker services) this is skipped.
 if (process.env.PORT) {
-    require('http').createServer((req, res) => {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
+    require('http').createServer(async (req, res) => {
+        const shardStates = await Promise.all([...manager.shards.values()].map(async shard => {
+            const base = {
+                id: shard.id,
+                ready: shard.ready,
+                respawning: !shard.process && !shard.worker
+            }
+            if (!shard.process && !shard.worker) return { ...base, reachable: false }
+
+            const evalPromise = shard.eval(c => ({
+                clientReady: c.isReady(),
+                gatewayPing: c.ws.ping,
+                databaseState: c.db?.primaryConnection?.connection?.readyState ?? null,
+                cacheReady: Boolean(c.cache?.ready)
+            })).then(
+                state => ({ ok: true, state }),
+                error => ({ ok: false, error: error.message })
+            )
+            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve({ ok: false, error: 'health eval timed out' }), 1500))
+            const result = await Promise.race([evalPromise, timeoutPromise])
+            if (!result.ok) return { ...base, reachable: false, error: result.error }
+            return { ...base, reachable: true, ...result.state }
+        }))
+
+        const healthyShardCount = shardStates.filter(shard => shard.reachable && shard.clientReady && shard.databaseState === 1).length
+        const allShardsHealthy = manager.shards.size > 0 && healthyShardCount === manager.shards.size
+        const status = allShardsHealthy ? 'ok' : healthyShardCount > 0 ? 'degraded' : 'starting'
+        const strictHealthCheck = req.url?.startsWith('/health')
+
+        res.writeHead(strictHealthCheck && !allShardsHealthy ? 503 : 200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({
-            status: 'ok',
+            status,
             uptime: Math.floor(process.uptime()),
             shards: manager.shards.size,
-            readyShards: shardsReady.length
+            healthyShards: healthyShardCount,
+            shardStates
         }))
     }).listen(process.env.PORT, () => {
         console.log(`[KeepAlive] HTTP health endpoint listening on :${process.env.PORT}`)

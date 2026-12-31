@@ -30,7 +30,10 @@ const client = new Client({
         ...Options.DefaultSweeperSettings,
         messages: { interval: 3600, lifetime: 86400 }, 
     },
-    makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 100 })
+    makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 100 }),
+    rest: {
+        invalidRequestWarningInterval: 10
+    }
 })
 client.functions = require("./handler/functions.js")
 client.temp = []
@@ -195,6 +198,9 @@ setupGlobalHandlers({ ownerId: client.config.discord.ownerId, client })
 
 client.rest.on("rateLimited", error => {
     console.error(`Rate-limit ${new Date()}:`, error)
+})
+client.rest.on("invalidRequestWarning", error => {
+    console.error(`Invalid-request warning ${new Date()}:`, error)
 })
 
 // Auto Voice Integration - Initialize and setup graceful shutdown
