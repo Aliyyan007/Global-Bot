@@ -240,4 +240,7 @@ const gracefulShutdown = async (signal) => {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'))
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'))
 
-client.login(process.env.discordToken)
+client.login(process.env.discordToken).catch(error => {
+    console.error('[Discord] Fatal login failure:', error)
+    process.exit(1)
+})
