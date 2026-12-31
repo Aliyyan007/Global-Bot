@@ -13,10 +13,37 @@ if (missingVars.length > 0) {
 const config = require('./config/botconfig')
 const { setupGlobalHandlers } = require('./handler/errorHandler')
 
+// Optional operational override. When unset, discord.js asks Discord for the
+// recommended shard count.
+const shardCountOverride = process.env.DISCORD_SHARD_COUNT === undefined ? null : Number(process.env.DISCORD_SHARD_COUNT)
+if (shardCountOverride !== null && (!Number.isInteger(shardCountOverride) || shardCountOverride < 1)) {
+    console.error('❌ DISCORD_SHARD_COUNT must be a positive integer')
+    process.exit(1)
+}
+
 const manager = new ShardingManager('./index.js', {
     token: process.env.discordToken,
-    mode: "worker"
+    mode: "worker",
+    respawn: false,
+    ...(shardCountOverride ? { totalShards: shardCountOverride } : {})
 })
+
+const shardRestartAttempts = new Map()
+
+function scheduleShardRespawn(shard) {
+    if (shard.process || shard.worker) return
+    const attempt = (shardRestartAttempts.get(shard.id) || 0) + 1
+    shardRestartAttempts.set(shard.id, attempt)
+    const delayMs = Math.min(5000 * (2 ** (attempt - 1)), 60000)
+    console.error(`[ShardManager] Shard #${shard.id} exited; respawning in ${Math.ceil(delayMs / 1000)}s (restart ${attempt})`)
+    setTimeout(() => {
+        if (shard.process || shard.worker) return
+        shard.spawn(-1).catch(error => {
+            console.error(`[ShardManager] Failed to respawn shard #${shard.id}:`, error)
+            scheduleShardRespawn(shard)
+        })
+    }, delayMs)
+}
 
 const shardsReady = []
 // Resolves displayEmoji/displayCurrencyEmoji on a shard once its cache is ready.
@@ -47,8 +74,10 @@ const resolveEmojisEval = async (c) => {
     }, 1000)
 }
 manager.on('shardCreate', shard => {
+    shard.on('death', () => setImmediate(() => scheduleShardRespawn(shard)))
     shard.on("ready", async () => {
         console.log(`Shard #${shard.id} started`)
+        shardRestartAttempts.delete(shard.id)
         if (!shardsReady.includes(shard.id)) shardsReady.push(shard.id)
         // Resolve emojis on the shard that just came up (covers respawns)
         manager.broadcastEval(resolveEmojisEval, { shard: shard.id })
@@ -83,9 +112,35 @@ manager.on('shardCreate', shard => {
     })
 })
 
-manager.spawn({ timeout: -1 }).then(shards => {
-    require("./shard-modules/cron.js")(manager)
-})
+function getSpawnRetryDelayMs(error, attempt) {
+    const isHttpResponse = typeof error?.status === 'number' && typeof error?.headers?.get === 'function'
+    if (!isHttpResponse || (error.status !== 429 && error.status < 500)) return null
+
+    const retryAfterSeconds = Number(error.headers.get('retry-after'))
+    if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+        return Math.ceil(retryAfterSeconds * 1000) + 1000
+    }
+    return Math.min(5000 * attempt, 60000)
+}
+
+async function spawnShards(attempt = 1) {
+    try {
+        await manager.spawn({ timeout: -1 })
+        require("./shard-modules/cron.js")(manager)
+    } catch (error) {
+        const retryDelayMs = manager.shards.size === 0 ? getSpawnRetryDelayMs(error, attempt) : null
+        if (retryDelayMs) {
+            const retrySeconds = Math.ceil(retryDelayMs / 1000)
+            console.error(`[ShardManager] Discord gateway shard lookup failed with HTTP ${error.status}; retrying in ${retrySeconds}s (attempt ${attempt + 1})`)
+            setTimeout(() => void spawnShards(attempt + 1), retryDelayMs)
+            return
+        }
+        console.error('[ShardManager] Fatal shard spawn failure:', error)
+        process.exit(1)
+    }
+}
+
+void spawnShards()
 
 // Keep-alive HTTP server — platforms that run this as a "web service"
 // (e.g. Render free tier) require an open port or the deploy is marked

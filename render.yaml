@@ -30,6 +30,8 @@ services:
     envVars:
       - key: VOICE_DATA_PATH
         value: /var/data/voice_data.json
+      # Optional: set DISCORD_SHARD_COUNT in the dashboard only when Discord's
+      # recommended shard count needs an operational override.
       # --- Required secrets (set in dashboard) ---
       - key: discordToken
         sync: false
